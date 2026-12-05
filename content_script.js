@@ -300,30 +300,41 @@ function getPosRank(word) {
 }
 
 /**
- * Returns words whose cefrLevel exactly matches targetLevel, capped at MAX_HIGHLIGHTS.
- * When the cap applies, nouns are kept first, then verbs, then adjectives, then others.
+ * Returns words at targetLevel, capped at MAX_HIGHLIGHTS.
+ * When includeHigher is true, words above targetLevel (e.g. C1 and C2 for B2)
+ * are also kept.
+ * When the cap applies, words closest to targetLevel are kept first; within
+ * the same level, nouns come first, then verbs, then adjectives, then others.
  *
  * @param {Array<{word, lemma, cefrLevel, textNode, offset}>} words
  * @param {string} targetLevel  e.g. "B2"
+ * @param {boolean} [includeHigher=false]  also keep words above targetLevel
  * @returns {Array<{word, lemma, cefrLevel, textNode, offset}>}
  */
-function filterByUserLevel(words, targetLevel) {
-  if (!CEFR_ORDER.includes(targetLevel)) {
+function filterByUserLevel(words, targetLevel, includeHigher = false) {
+  const targetIdx = CEFR_ORDER.indexOf(targetLevel);
+  if (targetIdx === -1) {
     console.warn(`[VocaSpot] Unknown targetLevel: "${targetLevel}"`);
     return [];
   }
 
-  const candidates = words.filter(w =>
-    w.cefrLevel === targetLevel && !COMMON_WORDS_BLACKLIST.has(w.lemma)
-  );
+  const candidates = words.filter(w => {
+    if (COMMON_WORDS_BLACKLIST.has(w.lemma)) return false;
+    const idx = CEFR_ORDER.indexOf(w.cefrLevel);
+    return includeHigher ? idx >= targetIdx : idx === targetIdx;
+  });
 
   if (candidates.length <= MAX_HIGHLIGHTS) return candidates;
 
-  // Precompute POS rank once per word so the sort comparator doesn't call nlp
+  // Precompute ranks once per word so the sort comparator doesn't call nlp
   // O(n log n) times — each word is evaluated exactly once.
-  const withRank = candidates.map(w => [getPosRank(w.lemma), w]);
-  withRank.sort(([ra], [rb]) => ra - rb);
-  return withRank.slice(0, MAX_HIGHLIGHTS).map(([, w]) => w);
+  const withRank = candidates.map(w => [
+    CEFR_ORDER.indexOf(w.cefrLevel) - targetIdx,
+    getPosRank(w.lemma),
+    w,
+  ]);
+  withRank.sort(([la, pa], [lb, pb]) => la - lb || pa - pb);
+  return withRank.slice(0, MAX_HIGHLIGHTS).map(([, , w]) => w);
 }
 
 // ---------------------------------------------------------------------------
@@ -344,9 +355,18 @@ function removeHighlights() {
 
 async function main() {
   try {
-    const { targetLevel = 'B2', highlightStyle = 'underline-dashed' } =
-      await chrome.storage.sync.get({ targetLevel: 'B2', highlightStyle: 'underline-dashed' });
-    if (DEBUG) console.log(`[VocaSpot] Target level: ${targetLevel}`);
+    const {
+      targetLevel = 'B2',
+      highlightStyle = 'underline-dashed',
+      includeHigherLevels = false,
+    } = await chrome.storage.sync.get({
+      targetLevel: 'B2',
+      highlightStyle: 'underline-dashed',
+      includeHigherLevels: false,
+    });
+    if (DEBUG) console.log(
+      `[VocaSpot] Target level: ${targetLevel}${includeHigherLevels ? ' and above' : ''}`
+    );
 
     const articleNode = findArticleBody();
     if (!articleNode) {
@@ -365,7 +385,7 @@ async function main() {
     performance.mark('vs-scan-end');
     performance.measure('VocaSpot: scanArticle', 'vs-scan-start', 'vs-scan-end');
 
-    const filtered = filterByUserLevel(words, targetLevel);
+    const filtered = filterByUserLevel(words, targetLevel, includeHigherLevels);
     if (DEBUG) console.log(
       `[VocaSpot] main: ${filtered.length} word(s) to highlight:`,
       filtered.map(w => `${w.word} [${w.lemma}] (${w.cefrLevel})`)

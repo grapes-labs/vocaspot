@@ -14,6 +14,7 @@ const CEFR_DESCRIPTIONS = {
 let currentSettings = {
   targetLevel: 'B2',
   highlightStyle: 'underline-dashed',
+  includeHigherLevels: false,
   disabledSites: [],
 };
 
@@ -21,6 +22,7 @@ async function loadSettings() {
   const stored = await chrome.storage.sync.get({
     targetLevel: 'B2',
     highlightStyle: 'underline-dashed',
+    includeHigherLevels: false,
     disabledSites: [],
   });
   currentSettings = { ...currentSettings, ...stored };
@@ -36,6 +38,8 @@ function applyUI() {
   document.querySelectorAll('.vs-swatch').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.style === currentSettings.highlightStyle);
   });
+
+  document.getElementById('higher-toggle').checked = currentSettings.includeHigherLevels;
 }
 
 async function getActiveTab() {
@@ -73,6 +77,7 @@ async function notifyTab() {
     settings: {
       targetLevel: currentSettings.targetLevel,
       highlightStyle: currentSettings.highlightStyle,
+      includeHigherLevels: currentSettings.includeHigherLevels,
     },
   }).catch(() => {});
 }
@@ -94,6 +99,12 @@ function bindEvents() {
       await chrome.storage.sync.set({ highlightStyle: currentSettings.highlightStyle });
       notifyTab();
     });
+  });
+
+  document.getElementById('higher-toggle').addEventListener('change', async e => {
+    currentSettings.includeHigherLevels = e.target.checked;
+    await chrome.storage.sync.set({ includeHigherLevels: currentSettings.includeHigherLevels });
+    notifyTab();
   });
 
   document.getElementById('site-toggle').addEventListener('change', async e => {
