@@ -1,6 +1,6 @@
 {
   "name": "vocaspot",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "VocaSpot Chrome extension build scripts",
   "type": "module",
   "private": true,
