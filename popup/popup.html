@@ -35,6 +35,21 @@
     </section>
 
     <section class="vs-section">
+      <span class="vs-label">Words to highlight per page</span>
+      <div class="vs-amount-buttons">
+        <button class="vs-amount-btn" data-amount="few" title="Up to 10 words">Few</button>
+        <button class="vs-amount-btn" data-amount="normal" title="Up to 20 words">Normal</button>
+        <button class="vs-amount-btn" data-amount="many" title="Up to 40 words">Many</button>
+        <button class="vs-amount-btn" data-amount="custom" title="Choose 1 to 100 words">Custom</button>
+      </div>
+      <label class="vs-custom-amount" id="custom-amount" hidden>
+        Up to
+        <input type="number" id="custom-max" min="1" max="100" step="1" />
+        words (1–100)
+      </label>
+    </section>
+
+    <section class="vs-section">
       <span class="vs-label">Highlight style</span>
       <div class="vs-style-swatches">
         <button class="vs-swatch" data-style="underline-dashed" title="Teal dashed underline">

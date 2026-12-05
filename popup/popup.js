@@ -11,10 +11,17 @@ const CEFR_DESCRIPTIONS = {
   C2: 'Proficient — rare and specialised vocabulary',
 };
 
+// Must match MIN_HIGHLIGHTS / MAX_HIGHLIGHTS / DEFAULT_HIGHLIGHTS in content_script.js.
+const MIN_CUSTOM_HIGHLIGHTS = 1;
+const MAX_CUSTOM_HIGHLIGHTS = 100;
+const DEFAULT_CUSTOM_HIGHLIGHTS = 20;
+
 let currentSettings = {
   targetLevel: 'B2',
   highlightStyle: 'underline-dashed',
   includeHigherLevels: false,
+  highlightAmount: 'normal',
+  customMaxHighlights: DEFAULT_CUSTOM_HIGHLIGHTS,
   disabledSites: [],
 };
 
@@ -23,6 +30,8 @@ async function loadSettings() {
     targetLevel: 'B2',
     highlightStyle: 'underline-dashed',
     includeHigherLevels: false,
+    highlightAmount: 'normal',
+    customMaxHighlights: DEFAULT_CUSTOM_HIGHLIGHTS,
     disabledSites: [],
   });
   currentSettings = { ...currentSettings, ...stored };
@@ -40,6 +49,20 @@ function applyUI() {
   });
 
   document.getElementById('higher-toggle').checked = currentSettings.includeHigherLevels;
+
+  document.querySelectorAll('.vs-amount-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.amount === currentSettings.highlightAmount);
+  });
+  document.getElementById('custom-amount').hidden = currentSettings.highlightAmount !== 'custom';
+  document.getElementById('custom-max').value = currentSettings.customMaxHighlights;
+}
+
+// Returns the typed custom amount as a whole number in 1..100,
+// or null when the field is empty or not a number.
+function readCustomMax(input) {
+  const n = Math.round(Number(input.value));
+  if (input.value.trim() === '' || !Number.isFinite(n)) return null;
+  return Math.min(MAX_CUSTOM_HIGHLIGHTS, Math.max(MIN_CUSTOM_HIGHLIGHTS, n));
 }
 
 async function getActiveTab() {
@@ -79,6 +102,8 @@ async function notifyTab() {
         targetLevel: currentSettings.targetLevel,
         highlightStyle: currentSettings.highlightStyle,
         includeHigherLevels: currentSettings.includeHigherLevels,
+        highlightAmount: currentSettings.highlightAmount,
+        customMaxHighlights: currentSettings.customMaxHighlights,
       },
     });
   } catch {
@@ -123,6 +148,31 @@ function bindEvents() {
   document.getElementById('higher-toggle').addEventListener('change', async e => {
     currentSettings.includeHigherLevels = e.target.checked;
     await chrome.storage.sync.set({ includeHigherLevels: currentSettings.includeHigherLevels });
+    notifyTab();
+  });
+
+  document.querySelectorAll('.vs-amount-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      currentSettings.highlightAmount = btn.dataset.amount;
+      applyUI();
+      await chrome.storage.sync.set({ highlightAmount: currentSettings.highlightAmount });
+      notifyTab();
+      if (btn.dataset.amount === 'custom') document.getElementById('custom-max').focus();
+    });
+  });
+
+  // Save on "change" (Enter, blur, spinner click), not on every keystroke, so
+  // typing "40" does not rescan the page for "4" first.
+  document.getElementById('custom-max').addEventListener('change', async e => {
+    const n = readCustomMax(e.target);
+    if (n === null) {
+      e.target.value = currentSettings.customMaxHighlights;
+      return;
+    }
+    e.target.value = n;
+    if (n === currentSettings.customMaxHighlights) return;
+    currentSettings.customMaxHighlights = n;
+    await chrome.storage.sync.set({ customMaxHighlights: n });
     notifyTab();
   });
 

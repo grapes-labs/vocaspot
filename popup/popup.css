@@ -67,12 +67,14 @@ body {
 
 /* ── CEFR buttons ────────────────────────────────────────── */
 
-.vs-cefr-buttons {
+.vs-cefr-buttons,
+.vs-amount-buttons {
   display: flex;
   gap: 4px;
 }
 
-.vs-cefr-btn {
+.vs-cefr-btn,
+.vs-amount-btn {
   flex: 1;
   padding: 7px 4px;
   border: 1.5px solid #e5e7eb;
@@ -86,12 +88,14 @@ body {
   line-height: 1;
 }
 
-.vs-cefr-btn:hover {
+.vs-cefr-btn:hover,
+.vs-amount-btn:hover {
   border-color: #0D9488;
   color: #0D9488;
 }
 
-.vs-cefr-btn.active {
+.vs-cefr-btn.active,
+.vs-amount-btn.active {
   background: #0D9488;
   border-color: #0D9488;
   color: #fff;
@@ -103,6 +107,35 @@ body {
   color: #6b7280;
   line-height: 1.4;
   min-height: 1.4em;
+}
+
+/* ── Highlight amount ────────────────────────────────────── */
+
+.vs-custom-amount {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.vs-custom-amount[hidden] {
+  display: none;
+}
+
+.vs-custom-amount input {
+  width: 64px;
+  padding: 5px 6px;
+  border: 1.5px solid #e5e7eb;
+  border-radius: 6px;
+  font: inherit;
+  color: #374151;
+}
+
+.vs-custom-amount input:focus {
+  outline: none;
+  border-color: #0D9488;
 }
 
 /* ── Style swatches ──────────────────────────────────────── */

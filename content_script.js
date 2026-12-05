@@ -274,7 +274,30 @@ async function scanArticle(articleNode) {
 // ---------------------------------------------------------------------------
 
 const CEFR_ORDER = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
-const MAX_HIGHLIGHTS = 20;
+// Highlight cap presets chosen in the popup. "custom" uses customMaxHighlights,
+// clamped to MIN_HIGHLIGHTS..MAX_HIGHLIGHTS.
+const HIGHLIGHT_AMOUNTS = { few: 10, normal: 20, many: 40 };
+const DEFAULT_HIGHLIGHTS = HIGHLIGHT_AMOUNTS.normal;
+const MIN_HIGHLIGHTS = 1;
+const MAX_HIGHLIGHTS = 100;
+// With "Also highlight higher levels" on, levels up to this many steps above
+// the target level are preferred; levels further up only fill leftover slots.
+const NEAR_LEVEL_RANGE = 2;
+
+/**
+ * Returns the highlight cap for the stored popup settings.
+ * @param {string} amount  "few" | "normal" | "many" | "custom"
+ * @param {number} customMax
+ * @returns {number}
+ */
+function resolveMaxHighlights(amount, customMax) {
+  if (amount === 'custom') {
+    const n = Math.round(Number(customMax));
+    if (!Number.isFinite(n)) return DEFAULT_HIGHLIGHTS;
+    return Math.min(MAX_HIGHLIGHTS, Math.max(MIN_HIGHLIGHTS, n));
+  }
+  return HIGHLIGHT_AMOUNTS[amount] ?? DEFAULT_HIGHLIGHTS;
+}
 
 const COMMON_WORDS_BLACKLIST = new Set([
   'found', 'known', 'united', 'remains',
@@ -300,21 +323,41 @@ function getPosRank(word) {
 }
 
 /**
- * Returns words at targetLevel, capped at MAX_HIGHLIGHTS.
- * When includeHigher is true, words above targetLevel (e.g. C1 and C2 for B2)
- * are also kept.
- * When the cap applies, the slots are shared across levels in turn
- * (B2, C1, C2, B2, C1, C2, ...), so a page with many target-level words still
- * shows the higher-level ones. A level with fewer words leaves its unused
- * slots to the others. Within each level, nouns come first, then verbs, then
- * adjectives, then others.
+ * Takes one word from each queue in turn (round-robin) and appends it to
+ * result until result holds maxCount words or every queue is empty.
+ */
+function takeRoundRobin(queues, result, maxCount) {
+  for (let i = 0; result.length < maxCount; i++) {
+    let took = false;
+    for (const q of queues) {
+      if (i < q.length && result.length < maxCount) {
+        result.push(q[i]);
+        took = true;
+      }
+    }
+    if (!took) break;
+  }
+}
+
+/**
+ * Returns words at targetLevel, capped at maxHighlights.
+ * When includeHigher is true, words above targetLevel are also kept.
+ * When the cap applies:
+ * - Near levels (targetLevel and up to NEAR_LEVEL_RANGE levels above it, e.g.
+ *   A1, A2, B1 for A1) come first. Their slots are shared in turn
+ *   (A1, A2, B1, A1, ...), and a level with fewer words leaves its unused
+ *   slots to the others.
+ * - Far levels (e.g. B2, C1, C2 for A1) only fill the slots left after that,
+ *   shared the same way.
+ * Within each level, nouns come first, then verbs, then adjectives, then others.
  *
  * @param {Array<{word, lemma, cefrLevel, textNode, offset}>} words
  * @param {string} targetLevel  e.g. "B2"
  * @param {boolean} [includeHigher=false]  also keep words above targetLevel
+ * @param {number} [maxHighlights=DEFAULT_HIGHLIGHTS]
  * @returns {Array<{word, lemma, cefrLevel, textNode, offset}>}
  */
-function filterByUserLevel(words, targetLevel, includeHigher = false) {
+function filterByUserLevel(words, targetLevel, includeHigher = false, maxHighlights = DEFAULT_HIGHLIGHTS) {
   const targetIdx = CEFR_ORDER.indexOf(targetLevel);
   if (targetIdx === -1) {
     console.warn(`[VocaSpot] Unknown targetLevel: "${targetLevel}"`);
@@ -327,7 +370,7 @@ function filterByUserLevel(words, targetLevel, includeHigher = false) {
     return includeHigher ? idx >= targetIdx : idx === targetIdx;
   });
 
-  if (candidates.length <= MAX_HIGHLIGHTS) return candidates;
+  if (candidates.length <= maxHighlights) return candidates;
 
   // Group by level, then sort each group by POS rank. Precompute the rank once
   // per word so the sort comparator doesn't call nlp O(n log n) times — each
@@ -337,22 +380,13 @@ function filterByUserLevel(words, targetLevel, includeHigher = false) {
     if (!byLevel.has(w.cefrLevel)) byLevel.set(w.cefrLevel, []);
     byLevel.get(w.cefrLevel).push([getPosRank(w.lemma), w]);
   }
-  const queues = CEFR_ORDER.filter(l => byLevel.has(l)).map(l =>
-    byLevel.get(l).sort(([ra], [rb]) => ra - rb).map(([, w]) => w)
-  );
+  const queueFor = l => byLevel.get(l).sort(([ra], [rb]) => ra - rb).map(([, w]) => w);
+  const levels = CEFR_ORDER.filter(l => byLevel.has(l));
+  const isNear = l => CEFR_ORDER.indexOf(l) - targetIdx <= NEAR_LEVEL_RANGE;
 
-  // Take one word from each level in turn until the cap is reached.
   const result = [];
-  for (let i = 0; result.length < MAX_HIGHLIGHTS; i++) {
-    let took = false;
-    for (const q of queues) {
-      if (i < q.length && result.length < MAX_HIGHLIGHTS) {
-        result.push(q[i]);
-        took = true;
-      }
-    }
-    if (!took) break;
-  }
+  takeRoundRobin(levels.filter(isNear).map(queueFor), result, maxHighlights);
+  takeRoundRobin(levels.filter(l => !isNear(l)).map(queueFor), result, maxHighlights);
   return result;
 }
 
@@ -378,13 +412,19 @@ async function main() {
       targetLevel = 'B2',
       highlightStyle = 'underline-dashed',
       includeHigherLevels = false,
+      highlightAmount = 'normal',
+      customMaxHighlights = DEFAULT_HIGHLIGHTS,
     } = await chrome.storage.sync.get({
       targetLevel: 'B2',
       highlightStyle: 'underline-dashed',
       includeHigherLevels: false,
+      highlightAmount: 'normal',
+      customMaxHighlights: DEFAULT_HIGHLIGHTS,
     });
+    const maxHighlights = resolveMaxHighlights(highlightAmount, customMaxHighlights);
     if (DEBUG) console.log(
-      `[VocaSpot] Target level: ${targetLevel}${includeHigherLevels ? ' and above' : ''}`
+      `[VocaSpot] Target level: ${targetLevel}${includeHigherLevels ? ' and above' : ''}, ` +
+      `max ${maxHighlights} highlights`
     );
 
     const articleNode = findArticleBody();
@@ -404,7 +444,7 @@ async function main() {
     performance.mark('vs-scan-end');
     performance.measure('VocaSpot: scanArticle', 'vs-scan-start', 'vs-scan-end');
 
-    const filtered = filterByUserLevel(words, targetLevel, includeHigherLevels);
+    const filtered = filterByUserLevel(words, targetLevel, includeHigherLevels, maxHighlights);
     if (DEBUG) console.log(
       `[VocaSpot] main: ${filtered.length} word(s) to highlight:`,
       filtered.map(w => `${w.word} [${w.lemma}] (${w.cefrLevel})`)
