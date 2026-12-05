@@ -303,8 +303,11 @@ function getPosRank(word) {
  * Returns words at targetLevel, capped at MAX_HIGHLIGHTS.
  * When includeHigher is true, words above targetLevel (e.g. C1 and C2 for B2)
  * are also kept.
- * When the cap applies, words closest to targetLevel are kept first; within
- * the same level, nouns come first, then verbs, then adjectives, then others.
+ * When the cap applies, the slots are shared across levels in turn
+ * (B2, C1, C2, B2, C1, C2, ...), so a page with many target-level words still
+ * shows the higher-level ones. A level with fewer words leaves its unused
+ * slots to the others. Within each level, nouns come first, then verbs, then
+ * adjectives, then others.
  *
  * @param {Array<{word, lemma, cefrLevel, textNode, offset}>} words
  * @param {string} targetLevel  e.g. "B2"
@@ -326,15 +329,31 @@ function filterByUserLevel(words, targetLevel, includeHigher = false) {
 
   if (candidates.length <= MAX_HIGHLIGHTS) return candidates;
 
-  // Precompute ranks once per word so the sort comparator doesn't call nlp
-  // O(n log n) times — each word is evaluated exactly once.
-  const withRank = candidates.map(w => [
-    CEFR_ORDER.indexOf(w.cefrLevel) - targetIdx,
-    getPosRank(w.lemma),
-    w,
-  ]);
-  withRank.sort(([la, pa], [lb, pb]) => la - lb || pa - pb);
-  return withRank.slice(0, MAX_HIGHLIGHTS).map(([, , w]) => w);
+  // Group by level, then sort each group by POS rank. Precompute the rank once
+  // per word so the sort comparator doesn't call nlp O(n log n) times — each
+  // word is evaluated exactly once.
+  const byLevel = new Map();
+  for (const w of candidates) {
+    if (!byLevel.has(w.cefrLevel)) byLevel.set(w.cefrLevel, []);
+    byLevel.get(w.cefrLevel).push([getPosRank(w.lemma), w]);
+  }
+  const queues = CEFR_ORDER.filter(l => byLevel.has(l)).map(l =>
+    byLevel.get(l).sort(([ra], [rb]) => ra - rb).map(([, w]) => w)
+  );
+
+  // Take one word from each level in turn until the cap is reached.
+  const result = [];
+  for (let i = 0; result.length < MAX_HIGHLIGHTS; i++) {
+    let took = false;
+    for (const q of queues) {
+      if (i < q.length && result.length < MAX_HIGHLIGHTS) {
+        result.push(q[i]);
+        took = true;
+      }
+    }
+    if (!took) break;
+  }
+  return result;
 }
 
 // ---------------------------------------------------------------------------
