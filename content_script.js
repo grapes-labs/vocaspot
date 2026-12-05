@@ -127,6 +127,9 @@ function findArticleBody() {
 // ---------------------------------------------------------------------------
 
 const SKIP_INLINE_TAGS = new Set(['script', 'style', 'noscript', 'code', 'pre']);
+// Text anywhere inside a link is never highlighted: clicking it would follow
+// the link instead of opening the tooltip.
+const LINK_SELECTOR = 'a, [role="link"]';
 const WORD_RE = /\b[a-zA-Z]{4,}\b/g;
 
 // Yield back to the event loop when we have held the thread longer than this.
@@ -183,6 +186,10 @@ async function scanArticle(articleNode) {
       acceptNode(node) {
         const tag = node.parentElement?.tagName?.toLowerCase();
         if (SKIP_INLINE_TAGS.has(tag)) return NodeFilter.FILTER_REJECT;
+
+        // closest() checks every ancestor, so this also catches nested markup
+        // like <a><strong>word</strong></a> and links that wrap articleNode.
+        if (node.parentElement?.closest(LINK_SELECTOR)) return NodeFilter.FILTER_REJECT;
 
         // Walk up to articleNode checking for byline/author ancestors.
         // Stop at articleNode itself to avoid scanning the full document tree.
