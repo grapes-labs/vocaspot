@@ -69,12 +69,3 @@ Any distribution of this software or derivative
 works must also be released under GPL v3.
 
 See [LICENSE](LICENSE) for full terms.
-
-## Built With AI Assistance
-
-VocaSpot was developed using Claude Code (Anthropic)
-as an AI coding assistant under human direction.
-
-All product decisions, architecture, UX choices,
-data source selection, and creative direction
-by Viet Hoa Nguyen.

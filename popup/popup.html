@@ -26,6 +26,25 @@
       <p class="vs-cefr-desc" id="cefr-desc"></p>
     </section>
 
+    <section class="vs-section vs-section-row">
+      <span class="vs-label vs-label-inline">Also highlight higher levels</span>
+      <label class="vs-toggle">
+        <input type="checkbox" id="higher-toggle" />
+        <span class="vs-toggle-track"></span>
+      </label>
+    </section>
+
+    <section class="vs-section">
+      <span class="vs-label">Highlight intensity</span>
+      <div class="vs-amount-buttons">
+        <button class="vs-amount-btn" data-amount="light">Light</button>
+        <button class="vs-amount-btn" data-amount="balanced">Balanced</button>
+        <button class="vs-amount-btn" data-amount="heavy">Heavy</button>
+        <button class="vs-amount-btn" data-amount="maximum">Maximum</button>
+      </div>
+      <p class="vs-cefr-desc" id="amount-desc"></p>
+    </section>
+
     <section class="vs-section">
       <span class="vs-label">Highlight style</span>
       <div class="vs-style-swatches">
@@ -49,8 +68,12 @@
       </label>
     </section>
 
+    <p class="vs-reload-hint" id="reload-hint" hidden>
+      Settings saved. <button type="button" id="reload-page-btn">Reload this page</button> to apply them.
+    </p>
+
     <footer class="vs-footer">
-      <span>VocaSpot v1.0.2</span>
+      <span>VocaSpot v1.1.0</span>
       <a href="https://github.com/grapes-labs/vocaspot/issues/new" id="report-link" target="_blank" rel="noopener">Report an issue</a>
     </footer>
 

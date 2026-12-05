@@ -127,6 +127,9 @@ function findArticleBody() {
 // ---------------------------------------------------------------------------
 
 const SKIP_INLINE_TAGS = new Set(['script', 'style', 'noscript', 'code', 'pre']);
+// Text anywhere inside a link is never highlighted: clicking it would follow
+// the link instead of opening the tooltip.
+const LINK_SELECTOR = 'a, [role="link"]';
 const WORD_RE = /\b[a-zA-Z]{4,}\b/g;
 
 // Yield back to the event loop when we have held the thread longer than this.
@@ -166,7 +169,9 @@ function yieldToMain() {
 
 /**
  * Walks all text nodes inside articleNode, finds words present in the CEFR
- * wordlist, and returns one result per unique lemma (first occurrence wins).
+ * wordlist, and returns every occurrence in document order. Duplicates are
+ * removed later, when words are picked for highlighting, so a word skipped in
+ * one paragraph can still be highlighted further down the page.
  *
  * @param {Node} articleNode
  * @returns {Promise<Array<{word, lemma, cefrLevel, textNode, offset}>>}
@@ -184,6 +189,10 @@ async function scanArticle(articleNode) {
         const tag = node.parentElement?.tagName?.toLowerCase();
         if (SKIP_INLINE_TAGS.has(tag)) return NodeFilter.FILTER_REJECT;
 
+        // closest() checks every ancestor, so this also catches nested markup
+        // like <a><strong>word</strong></a> and links that wrap articleNode.
+        if (node.parentElement?.closest(LINK_SELECTOR)) return NodeFilter.FILTER_REJECT;
+
         // Walk up to articleNode checking for byline/author ancestors.
         // Stop at articleNode itself to avoid scanning the full document tree.
         let el = node.parentElement;
@@ -198,7 +207,6 @@ async function scanArticle(articleNode) {
   );
 
   const results = [];
-  const seenLemmas = new Set();
   let totalWords = 0;
   let properNounSkips = 0;
   let cefrMatches = 0;
@@ -240,12 +248,10 @@ async function scanArticle(articleNode) {
       }
 
       const lemma = getLemma(raw);
-      if (seenLemmas.has(lemma)) continue;
       // Check lemma first, then raw lowercase as fallback for unlemmable forms.
       const cefrLevel = cefrWordlist[lemma] ?? cefrWordlist[raw.toLowerCase()];
       if (!cefrLevel) continue;
       cefrMatches++;
-      seenLemmas.add(lemma);
       results.push({
         word: raw.toLowerCase(),
         lemma,
@@ -274,7 +280,23 @@ async function scanArticle(articleNode) {
 // ---------------------------------------------------------------------------
 
 const CEFR_ORDER = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
-const MAX_HIGHLIGHTS = 20;
+// Highlight amount presets chosen in the popup: the most words highlighted per
+// screen-height of article text. Keys must match data-amount in popup.html.
+const HIGHLIGHT_AMOUNTS = { light: 10, balanced: 20, heavy: 40, maximum: 100 };
+const DEFAULT_HIGHLIGHTS = HIGHLIGHT_AMOUNTS.balanced;
+// With "Also highlight higher levels" on, levels up to this many steps above
+// the target level are preferred; levels further up only fill leftover slots.
+const NEAR_LEVEL_RANGE = 2;
+
+/**
+ * Returns the highlight cap for the stored popup setting. Unknown values
+ * fall back to the default.
+ * @param {string} amount  "light" | "balanced" | "heavy" | "maximum"
+ * @returns {number}
+ */
+function resolveMaxHighlights(amount) {
+  return HIGHLIGHT_AMOUNTS[amount] ?? DEFAULT_HIGHLIGHTS;
+}
 
 const COMMON_WORDS_BLACKLIST = new Set([
   'found', 'known', 'united', 'remains',
@@ -300,30 +322,177 @@ function getPosRank(word) {
 }
 
 /**
- * Returns words whose cefrLevel exactly matches targetLevel, capped at MAX_HIGHLIGHTS.
- * When the cap applies, nouns are kept first, then verbs, then adjectives, then others.
+ * Takes one word from each queue in turn (round-robin) and appends it to
+ * result until result holds maxCount words or every queue is empty.
+ */
+function takeRoundRobin(queues, result, maxCount) {
+  for (let i = 0; result.length < maxCount; i++) {
+    let took = false;
+    for (const q of queues) {
+      if (i < q.length && result.length < maxCount) {
+        result.push(q[i]);
+        took = true;
+      }
+    }
+    if (!took) break;
+  }
+}
+
+/**
+ * Returns words at targetLevel, capped at maxHighlights.
+ * When includeHigher is true, words above targetLevel are also kept.
+ * When the cap applies:
+ * - Near levels (targetLevel and up to NEAR_LEVEL_RANGE levels above it, e.g.
+ *   A1, A2, B1 for A1) come first. Their slots are shared in turn
+ *   (A1, A2, B1, A1, ...), and a level with fewer words leaves its unused
+ *   slots to the others.
+ * - Far levels (e.g. B2, C1, C2 for A1) only fill the slots left after that,
+ *   shared the same way.
+ * Within each level, nouns come first, then verbs, then adjectives, then others.
  *
  * @param {Array<{word, lemma, cefrLevel, textNode, offset}>} words
  * @param {string} targetLevel  e.g. "B2"
+ * @param {boolean} [includeHigher=false]  also keep words above targetLevel
+ * @param {number} [maxHighlights=DEFAULT_HIGHLIGHTS]
  * @returns {Array<{word, lemma, cefrLevel, textNode, offset}>}
  */
-function filterByUserLevel(words, targetLevel) {
-  if (!CEFR_ORDER.includes(targetLevel)) {
+function filterByUserLevel(words, targetLevel, includeHigher = false, maxHighlights = DEFAULT_HIGHLIGHTS) {
+  const targetIdx = CEFR_ORDER.indexOf(targetLevel);
+  if (targetIdx === -1) {
     console.warn(`[VocaSpot] Unknown targetLevel: "${targetLevel}"`);
     return [];
   }
 
-  const candidates = words.filter(w =>
-    w.cefrLevel === targetLevel && !COMMON_WORDS_BLACKLIST.has(w.lemma)
-  );
+  const candidates = words.filter(w => {
+    if (COMMON_WORDS_BLACKLIST.has(w.lemma)) return false;
+    const idx = CEFR_ORDER.indexOf(w.cefrLevel);
+    return includeHigher ? idx >= targetIdx : idx === targetIdx;
+  });
 
-  if (candidates.length <= MAX_HIGHLIGHTS) return candidates;
+  if (candidates.length <= maxHighlights) return candidates;
 
-  // Precompute POS rank once per word so the sort comparator doesn't call nlp
-  // O(n log n) times — each word is evaluated exactly once.
-  const withRank = candidates.map(w => [getPosRank(w.lemma), w]);
-  withRank.sort(([ra], [rb]) => ra - rb);
-  return withRank.slice(0, MAX_HIGHLIGHTS).map(([, w]) => w);
+  // Group by level, then sort each group by POS rank. Precompute the rank once
+  // per word so the sort comparator doesn't call nlp O(n log n) times — each
+  // word is evaluated exactly once.
+  const byLevel = new Map();
+  for (const w of candidates) {
+    if (!byLevel.has(w.cefrLevel)) byLevel.set(w.cefrLevel, []);
+    byLevel.get(w.cefrLevel).push([getPosRank(w.lemma), w]);
+  }
+  const queueFor = l => byLevel.get(l).sort(([ra], [rb]) => ra - rb).map(([, w]) => w);
+  const levels = CEFR_ORDER.filter(l => byLevel.has(l));
+  const isNear = l => CEFR_ORDER.indexOf(l) - targetIdx <= NEAR_LEVEL_RANGE;
+
+  const result = [];
+  takeRoundRobin(levels.filter(isNear).map(queueFor), result, maxHighlights);
+  takeRoundRobin(levels.filter(l => !isNear(l)).map(queueFor), result, maxHighlights);
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Highlight per screen as the user scrolls
+// ---------------------------------------------------------------------------
+
+// Elements treated as one paragraph-sized unit of text. A text node with none
+// of these inside the article uses its parent element instead.
+const BLOCK_SELECTOR = 'p, li, blockquote, h1, h2, h3, h4, h5, h6, dd, dt, td, th, figcaption';
+// Highlight paragraphs a little before they scroll into view (and when
+// scrolling back up), so the user does not see highlights pop in.
+const VIEW_MARGIN = '50% 0px 50% 0px';
+
+let _viewObserver = null;
+// Incremented by every main() run, so a slow older run can tell it has been
+// superseded and must not start highlighting.
+let _runId = 0;
+
+function stopViewObserver() {
+  _viewObserver?.disconnect();
+  _viewObserver = null;
+}
+
+function getBlock(textNode, articleNode) {
+  const parent = textNode.parentElement;
+  const block = parent?.closest(BLOCK_SELECTOR);
+  return block && articleNode.contains(block) ? block : parent;
+}
+
+/**
+ * Highlights words paragraph by paragraph as paragraphs near the viewport,
+ * keeping the density at about maxHighlights words per screen-height of text.
+ *
+ * Each paragraph earns maxHighlights × (its height ÷ viewport height) credits
+ * when it first comes near the viewport and spends them on its own words.
+ * Unspent credit carries over to the next paragraph (capped at one screen's
+ * worth), so a paragraph with no matching words does not waste its share and
+ * a long stretch without matches does not cause a burst later.
+ * A lemma is highlighted at most once per page.
+ */
+function startViewportHighlighting(words, articleNode, settings) {
+  const { targetLevel, includeHigherLevels, maxHighlights, highlightStyle } = settings;
+
+  const wordsByBlock = new Map();
+  for (const w of words) {
+    const block = getBlock(w.textNode, articleNode);
+    if (!block) continue;
+    if (!wordsByBlock.has(block)) wordsByBlock.set(block, []);
+    wordsByBlock.get(block).push(w);
+  }
+
+  const highlightedLemmas = new Set();
+  let credit = 0;
+  let total = 0;
+
+  stopViewObserver();
+  const observer = new IntersectionObserver(entries => {
+    const ready = entries
+      .filter(e => e.isIntersecting)
+      .sort((a, b) =>
+        a.target.compareDocumentPosition(b.target) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
+      );
+    if (ready.length === 0) return;
+
+    const viewportHeight = window.innerHeight || 800;
+    const toHighlight = [];
+    for (const entry of ready) {
+      observer.unobserve(entry.target);
+      // Count the gap to the next paragraph too, or ~20% of each screen of
+      // text earns no slots. Adjacent vertical margins collapse into one gap,
+      // so add the larger margin once, not both.
+      const style = getComputedStyle(entry.target);
+      const gap = Math.max(parseFloat(style.marginTop) || 0, parseFloat(style.marginBottom) || 0);
+      const share = maxHighlights * (entry.boundingClientRect.height + gap) / viewportHeight;
+      credit = Math.min(maxHighlights, credit + share);
+
+      const slots = Math.floor(credit);
+      if (slots < 1) continue;
+
+      // First occurrence of each lemma in this paragraph, minus lemmas
+      // already highlighted higher up the page.
+      const seen = new Set(highlightedLemmas);
+      const candidates = [];
+      for (const w of wordsByBlock.get(entry.target) ?? []) {
+        if (seen.has(w.lemma)) continue;
+        seen.add(w.lemma);
+        candidates.push(w);
+      }
+
+      const picked = filterByUserLevel(candidates, targetLevel, includeHigherLevels, slots);
+      for (const w of picked) highlightedLemmas.add(w.lemma);
+      credit -= picked.length;
+      toHighlight.push(...picked);
+    }
+
+    if (toHighlight.length === 0) return;
+    total += toHighlight.length;
+    highlightWords(toHighlight, highlightStyle);
+    if (DEBUG) console.log(
+      `[VocaSpot] viewport: +${toHighlight.length} (total ${total}):`,
+      toHighlight.map(w => `${w.word} (${w.cefrLevel})`)
+    );
+  }, { rootMargin: VIEW_MARGIN });
+
+  for (const block of wordsByBlock.keys()) observer.observe(block);
+  _viewObserver = observer;
 }
 
 // ---------------------------------------------------------------------------
@@ -331,6 +500,7 @@ function filterByUserLevel(words, targetLevel) {
 // ---------------------------------------------------------------------------
 
 function removeHighlights() {
+  stopViewObserver();
   for (const span of [...document.querySelectorAll('.vs-highlight')]) {
     const parent = span.parentNode;
     if (!parent) continue;
@@ -343,10 +513,25 @@ function removeHighlights() {
 }
 
 async function main() {
+  const runId = ++_runId;
+  stopViewObserver();
   try {
-    const { targetLevel = 'B2', highlightStyle = 'underline-dashed' } =
-      await chrome.storage.sync.get({ targetLevel: 'B2', highlightStyle: 'underline-dashed' });
-    if (DEBUG) console.log(`[VocaSpot] Target level: ${targetLevel}`);
+    const {
+      targetLevel = 'B2',
+      highlightStyle = 'underline-dashed',
+      includeHigherLevels = false,
+      highlightAmount = 'balanced',
+    } = await chrome.storage.sync.get({
+      targetLevel: 'B2',
+      highlightStyle: 'underline-dashed',
+      includeHigherLevels: false,
+      highlightAmount: 'balanced',
+    });
+    const maxHighlights = resolveMaxHighlights(highlightAmount);
+    if (DEBUG) console.log(
+      `[VocaSpot] Target level: ${targetLevel}${includeHigherLevels ? ' and above' : ''}, ` +
+      `max ${maxHighlights} highlights per screen`
+    );
 
     const articleNode = findArticleBody();
     if (!articleNode) {
@@ -365,13 +550,12 @@ async function main() {
     performance.mark('vs-scan-end');
     performance.measure('VocaSpot: scanArticle', 'vs-scan-start', 'vs-scan-end');
 
-    const filtered = filterByUserLevel(words, targetLevel);
-    if (DEBUG) console.log(
-      `[VocaSpot] main: ${filtered.length} word(s) to highlight:`,
-      filtered.map(w => `${w.word} [${w.lemma}] (${w.cefrLevel})`)
-    );
+    // A newer run (settings change, SPA navigation) started while we scanned.
+    if (runId !== _runId) return;
 
-    highlightWords(filtered, highlightStyle);
+    startViewportHighlighting(words, articleNode, {
+      targetLevel, includeHigherLevels, maxHighlights, highlightStyle,
+    });
     init();
 
     // Watch for large DOM mutations that indicate a SPA navigated to a new article
@@ -379,6 +563,7 @@ async function main() {
     // accumulate listeners across re-scans.
     if (_spaObserver) _spaObserver.disconnect();
     const _debouncedRescan = debounce(async () => {
+      stopViewObserver();
       for (const span of document.querySelectorAll('.vs-highlight')) {
         span.replaceWith(document.createTextNode(span.textContent));
       }
