@@ -5,42 +5,52 @@
 // Then run:   node scripts/build_zip.js
 
 import archiver from "archiver";
-import { createWriteStream, existsSync, mkdirSync, statSync } from "fs";
+import { createWriteStream, existsSync, mkdirSync, readFileSync, statSync } from "fs";
 import { dirname, join, relative } from "path";
 import { fileURLToPath } from "url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
-const VERSION = "1.0.0";
+// Read the version from manifest.json so the ZIP name always matches the
+// version the Chrome Web Store will see.
+const VERSION = JSON.parse(readFileSync(join(ROOT, "manifest.json"), "utf8")).version;
 const OUT_DIR = join(ROOT, "dist");
 const OUT_FILE = join(OUT_DIR, `vocaspot-v${VERSION}.zip`);
 const MAX_ZIP_BYTES = 10 * 1024 * 1024; // 10 MB
 
-// Files and directories to bundle (relative to project root).
-// Directories are added recursively; individual files are added as-is.
+// Exact files to bundle (relative to project root): only what the extension
+// loads at runtime, plus LICENSE (GPL v3 requires shipping it with copies).
+// Listed one by one instead of whole folders so local, untracked or
+// build-only files (e.g. data/custom_overrides.json, privacy_policy.html,
+// work-in-progress folders) never end up in a store upload.
+// When manifest.json or a page starts loading a new file, add it here.
 const INCLUDE = [
   "manifest.json",
-  "content_script.js",
-  "context_extractor.js",
-  "highlighter.js",
-  "tooltip.js",
-  "service_worker.js",
-  "privacy_policy.html",
   "LICENSE",
-  "popup",
-  "sidebar",
-  "data",
-  "lib",
-  "icons",
-  "styles",
-  // Listed in the original spec but do not exist in this repo layout —
-  // skipped gracefully below:
-  "content",
-  "background",
+  // background
+  "service_worker.js",
+  // content scripts and styles (manifest.json "content_scripts")
+  "lib/compromise.min.js",
+  "context_extractor.js",
+  "sidebar/sidebar.js",
+  "tooltip.js",
+  "highlighter.js",
+  "content_script.js",
+  "styles/vocaspot.css",
+  // web_accessible_resources
+  "data/cefr_wordlist.json",
+  "sidebar/sidebar.html",
+  "sidebar/sidebar.css",
+  // popup
+  "popup/popup.html",
+  "popup/popup.css",
+  "popup/popup.js",
+  // icons
+  "icons/icon-16.png",
+  "icons/icon-32.png",
+  "icons/icon-48.png",
+  "icons/icon-128.png",
 ];
-
-// Globs to exclude from directory additions.
-const EXCLUDE_GLOBS = ["**/*.test.js", "**/.*"];
 
 function log(msg) {
   process.stdout.write(msg + "\n");
@@ -48,6 +58,14 @@ function log(msg) {
 
 function sizeKB(bytes) {
   return (bytes / 1024).toFixed(1) + " KB";
+}
+
+// Fail before writing anything if a listed file is missing: a ZIP without it
+// would be rejected by the store or break for users.
+const missing = INCLUDE.filter(item => !existsSync(join(ROOT, item)) || !statSync(join(ROOT, item)).isFile());
+if (missing.length > 0) {
+  log(`ERROR: missing file(s): ${missing.join(", ")}`);
+  process.exit(1);
 }
 
 mkdirSync(OUT_DIR, { recursive: true });
@@ -78,24 +96,7 @@ const finished = new Promise((resolve, reject) => {
 archive.pipe(output);
 
 for (const item of INCLUDE) {
-  const abs = join(ROOT, item);
-
-  if (!existsSync(abs)) {
-    log(`Skipping (not found): ${item}`);
-    continue;
-  }
-
-  const stat = statSync(abs);
-
-  if (stat.isDirectory()) {
-    archive.glob("**/*", {
-      cwd: abs,
-      ignore: EXCLUDE_GLOBS,
-      dot: false,
-    }, { prefix: item });
-  } else {
-    archive.file(abs, { name: item });
-  }
+  archive.file(join(ROOT, item), { name: item });
 }
 
 await archive.finalize();
