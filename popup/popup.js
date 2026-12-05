@@ -72,14 +72,33 @@ async function loadSiteToggle() {
 async function notifyTab() {
   const tab = await getActiveTab();
   if (!tab?.id) return;
-  chrome.tabs.sendMessage(tab.id, {
-    action: 'settingsUpdated',
-    settings: {
-      targetLevel: currentSettings.targetLevel,
-      highlightStyle: currentSettings.highlightStyle,
-      includeHigherLevels: currentSettings.includeHigherLevels,
-    },
-  }).catch(() => {});
+  try {
+    await chrome.tabs.sendMessage(tab.id, {
+      action: 'settingsUpdated',
+      settings: {
+        targetLevel: currentSettings.targetLevel,
+        highlightStyle: currentSettings.highlightStyle,
+        includeHigherLevels: currentSettings.includeHigherLevels,
+      },
+    });
+  } catch {
+    // No content script is listening in this tab. This happens when the tab
+    // was already open before the extension was installed, reloaded or
+    // updated: Chrome does not inject the new content script into existing
+    // tabs. The setting is saved, but the page only picks it up after a
+    // reload, so tell the user instead of failing silently.
+    // Skip non-web pages (chrome://, new tab), where VocaSpot never runs.
+    if (await getHostname()) showReloadHint(tab.id);
+  }
+}
+
+function showReloadHint(tabId) {
+  const hint = document.getElementById('reload-hint');
+  hint.hidden = false;
+  document.getElementById('reload-page-btn').onclick = () => {
+    chrome.tabs.reload(tabId);
+    window.close();
+  };
 }
 
 function bindEvents() {
