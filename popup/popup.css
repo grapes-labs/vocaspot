@@ -109,35 +109,6 @@ body {
   min-height: 1.4em;
 }
 
-/* ── Highlight amount ────────────────────────────────────── */
-
-.vs-custom-amount {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-  font-size: 12px;
-  color: #6b7280;
-}
-
-.vs-custom-amount[hidden] {
-  display: none;
-}
-
-.vs-custom-amount input {
-  width: 64px;
-  padding: 5px 6px;
-  border: 1.5px solid #e5e7eb;
-  border-radius: 6px;
-  font: inherit;
-  color: #374151;
-}
-
-.vs-custom-amount input:focus {
-  outline: none;
-  border-color: #0D9488;
-}
-
 /* ── Style swatches ──────────────────────────────────────── */
 
 .vs-style-swatches {

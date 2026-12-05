@@ -280,28 +280,21 @@ async function scanArticle(articleNode) {
 // ---------------------------------------------------------------------------
 
 const CEFR_ORDER = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
-// Highlight cap presets chosen in the popup. "custom" uses customMaxHighlights,
-// clamped to MIN_HIGHLIGHTS..MAX_HIGHLIGHTS.
-const HIGHLIGHT_AMOUNTS = { few: 10, normal: 20, many: 40 };
-const DEFAULT_HIGHLIGHTS = HIGHLIGHT_AMOUNTS.normal;
-const MIN_HIGHLIGHTS = 1;
-const MAX_HIGHLIGHTS = 100;
+// Highlight amount presets chosen in the popup: the most words highlighted per
+// screen-height of article text. Keys must match data-amount in popup.html.
+const HIGHLIGHT_AMOUNTS = { light: 10, balanced: 20, heavy: 40, maximum: 100 };
+const DEFAULT_HIGHLIGHTS = HIGHLIGHT_AMOUNTS.balanced;
 // With "Also highlight higher levels" on, levels up to this many steps above
 // the target level are preferred; levels further up only fill leftover slots.
 const NEAR_LEVEL_RANGE = 2;
 
 /**
- * Returns the highlight cap for the stored popup settings.
- * @param {string} amount  "few" | "normal" | "many" | "custom"
- * @param {number} customMax
+ * Returns the highlight cap for the stored popup setting. Unknown values
+ * fall back to the default.
+ * @param {string} amount  "light" | "balanced" | "heavy" | "maximum"
  * @returns {number}
  */
-function resolveMaxHighlights(amount, customMax) {
-  if (amount === 'custom') {
-    const n = Math.round(Number(customMax));
-    if (!Number.isFinite(n)) return DEFAULT_HIGHLIGHTS;
-    return Math.min(MAX_HIGHLIGHTS, Math.max(MIN_HIGHLIGHTS, n));
-  }
+function resolveMaxHighlights(amount) {
   return HIGHLIGHT_AMOUNTS[amount] ?? DEFAULT_HIGHLIGHTS;
 }
 
@@ -527,16 +520,14 @@ async function main() {
       targetLevel = 'B2',
       highlightStyle = 'underline-dashed',
       includeHigherLevels = false,
-      highlightAmount = 'normal',
-      customMaxHighlights = DEFAULT_HIGHLIGHTS,
+      highlightAmount = 'balanced',
     } = await chrome.storage.sync.get({
       targetLevel: 'B2',
       highlightStyle: 'underline-dashed',
       includeHigherLevels: false,
-      highlightAmount: 'normal',
-      customMaxHighlights: DEFAULT_HIGHLIGHTS,
+      highlightAmount: 'balanced',
     });
-    const maxHighlights = resolveMaxHighlights(highlightAmount, customMaxHighlights);
+    const maxHighlights = resolveMaxHighlights(highlightAmount);
     if (DEBUG) console.log(
       `[VocaSpot] Target level: ${targetLevel}${includeHigherLevels ? ' and above' : ''}, ` +
       `max ${maxHighlights} highlights per screen`
