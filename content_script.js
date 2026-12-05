@@ -152,15 +152,27 @@ const cefrWordlistReady = fetch(chrome.runtime.getURL('data/cefr_wordlist.json')
 function getLemma(word) {
   const lower = word.toLowerCase();
   if (typeof nlp !== 'function') return lower;
+  // Articles repeat the same words many times, and each nlp() call is slow
+  // compared with a Map lookup, so remember the result per word.
+  const cached = _lemmaCache.get(lower);
+  if (cached !== undefined) return cached;
+  let lemma = lower;
   const doc = nlp(lower);
   // Browser compromise API: verbs().toInfinitive() / nouns().toSingular()
   // return '' when the word doesn't match that POS — safe to use as falsy.
   const infinitive = doc.verbs().toInfinitive().out('text');
-  if (infinitive) return infinitive;
-  const singular = doc.nouns().toSingular().out('text');
-  if (singular) return singular;
-  return lower;
+  if (infinitive) {
+    lemma = infinitive;
+  } else {
+    const singular = doc.nouns().toSingular().out('text');
+    if (singular) lemma = singular;
+  }
+  _lemmaCache.set(lower, lemma);
+  return lemma;
 }
+// Lives for the page's lifetime; a news article has a few thousand distinct
+// words at most, so the memory cost is small.
+const _lemmaCache = new Map();
 
 // Yields to the event loop via setTimeout so the browser can handle paint/input.
 function yieldToMain() {
@@ -222,20 +234,12 @@ async function scanArticle(articleNode) {
       totalWords++;
       const raw = match[0];
 
-      // Use raw (original case) so compromise can use capitalisation as a
-      // signal — "London" is detected as a place, "london" is not.
-      if (typeof nlp === 'function') {
-        const rawDoc = nlp(raw);
-        if (rawDoc.has('#ProperNoun') || rawDoc.people().length > 0 || rawDoc.places().length > 0) {
-          properNounSkips++;
-          continue;
-        }
-      }
+      const capitalised = raw[0] !== raw[0].toLowerCase();
 
-      // Strategy 2: mid-sentence capitalised word → likely proper noun.
+      // Strategy 1: mid-sentence capitalised word → likely proper noun.
       // A word is at the start of a sentence when offset is 0 (start of text
       // node / block element) or the preceding non-whitespace char is . ! ?
-      if (raw[0] !== raw[0].toLowerCase()) {
+      if (capitalised) {
         const wordOffset = match.index;
         if (wordOffset > 0) {
           const preceding = text.slice(0, wordOffset).trimEnd();
@@ -247,9 +251,27 @@ async function scanArticle(articleNode) {
         }
       }
 
-      const lemma = getLemma(raw);
-      // Check lemma first, then raw lowercase as fallback for unlemmable forms.
-      const cefrLevel = cefrWordlist[lemma] ?? cefrWordlist[raw.toLowerCase()];
+      // Strategy 2: ask compromise about the remaining capitalised words
+      // (sentence starts). Use raw (original case) so compromise can use
+      // capitalisation as a signal — "London" is detected as a place,
+      // "london" is not. Lowercase words are skipped: compromise almost never
+      // tags them as names, and running it on every word made the scan
+      // ~250× slower.
+      if (capitalised && typeof nlp === 'function') {
+        const rawDoc = nlp(raw);
+        if (rawDoc.has('#ProperNoun') || rawDoc.people().length > 0 || rawDoc.places().length > 0) {
+          properNounSkips++;
+          continue;
+        }
+      }
+
+      // Prefer the word as written when the wordlist has it: compromise can
+      // over-reduce words that are entries of their own ("media" -> "medium",
+      // which has a different level). Otherwise look up the base form
+      // ("negotiated" -> "negotiate", "policies" -> "policy").
+      const lower = raw.toLowerCase();
+      const lemma = cefrWordlist[lower] ? lower : getLemma(raw);
+      const cefrLevel = cefrWordlist[lemma];
       if (!cefrLevel) continue;
       cefrMatches++;
       results.push({
